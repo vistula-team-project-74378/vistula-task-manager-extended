@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Task Statistics | Vistula</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="header-main">
+        <h1>Task Statistics</h1>
+        <p class="student-badge">
+          Implemented by Student ID: <span id="contributor-student-id">72564</span>
+        </p>
+      </div>
+      <nav class="header-nav" aria-label="Primary navigation">
+        <a class="nav-link" href="index.html">Back to Task Manager</a>
+      </nav>
+    </header>
+
+    <main class="app-main">
+      <div id="stats-status" class="status-message" role="status" aria-live="polite"></div>
+
+      <section class="panel panel-composer" aria-labelledby="overview-heading">
+        <div class="list-header">
+          <h2 id="overview-heading">Overview</h2>
+          <button type="button" id="refresh-statistics" class="btn btn-primary">
+            Refresh Statistics
+          </button>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat-box">
+            <span class="stat-label">Total Tasks</span>
+            <span id="stat-total" class="stat-value">0</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">Completed Tasks</span>
+            <span id="stat-completed" class="stat-value">0</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">Incomplete Tasks</span>
+            <span id="stat-incomplete" class="stat-value">0</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">Completion Percentage</span>
+            <span id="stat-percentage" class="stat-value">0%</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="by-category-heading">
+        <h2 id="by-category-heading">Tasks by Category</h2>
+        <ul id="category-stats" class="category-stats-list">
+          <li class="category-stats-item">Loading category breakdown...</li>
+        </ul>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <p>Vistula Task Manager Extended</p>
+      <p><a href="index.html">Return to Tasks</a></p>
+    </footer>
+  </div>
+
+  <script>
+    const elements = {
+      refreshButton: document.getElementById("refresh-statistics"),
+      status: document.getElementById("stats-status"),
+      total: document.getElementById("stat-total"),
+      completed: document.getElementById("stat-completed"),
+      incomplete: document.getElementById("stat-incomplete"),
+      percentage: document.getElementById("stat-percentage"),
+      categoryList: document.getElementById("category-stats"),
+    };
+
+    function showStatus(message, type = "info") {
+      if (!message) {
+        elements.status.textContent = "";
+        elements.status.className = "status-message";
+        return;
+      }
+      elements.status.textContent = message;
+      elements.status.className = `status-message is-visible ${type}`;
+    }
+
+    function buildHeaders(key) {
+      const headers = { apikey: key };
+      // Only legacy anon keys are JWTs; sb_publishable_ keys fail JWT checks in Authorization.
+      if (!key.startsWith("sb_publishable_") && key.split(".").length === 3) {
+        headers.Authorization = `Bearer ${key}`;
+      }
+      return headers;
+    }
+
+    async function loadConfig() {
+      const response = await fetch("config.json", { cache: "no-store" });
+      if (!response.ok) {
+        throw new Error(`Failed to load config.json (HTTP ${response.status}).`);
+      }
+      const config = await response.json();
+      const supabaseUrl = (config.supabaseUrl || "").trim().replace(/\/+$/, "");
+      const supabasePublishableKey = (config.supabasePublishableKey || "").trim();
+      const tableName = (config.tableName || "tasks").trim();
+      const categoriesTableName = (config.categoriesTableName || "categories").trim();
+
+      if (!supabaseUrl || supabaseUrl.startsWith("YOUR_")) {
+        throw new Error("Set supabaseUrl in config.json before loading statistics.");
+      }
+      if (!supabasePublishableKey || supabasePublishableKey.startsWith("YOUR_")) {
+        throw new Error("Set supabasePublishableKey in config.json before loading statistics.");
+      }
+
+      return {
+        restBaseUrl: `${supabaseUrl}/rest/v1`,
+        supabasePublishableKey,
+        tableName,
+        categoriesTableName,
+      };
+    }
+
+    async function fetchJson(url, headers) {
+      const response = await fetch(url, { headers });
+      if (!response.ok) {
+        throw new Error(`API error (${response.status})`);
+      }
+      return response.json();
+    }
+
+    async function loadStatistics() {
+      elements.refreshButton.disabled = true;
+      showStatus("Loading statistics from Supabase...", "info");
+
+      try {
+        const config = await loadConfig();
+        const headers = buildHeaders(config.supabasePublishableKey);
+        const tasksTable = encodeURIComponent(config.tableName);
+        const categoriesTable = encodeURIComponent(config.categoriesTableName);
+
+        const [categories, tasks] = await Promise.all([
+          fetchJson(`${config.restBaseUrl}/${categoriesTable}?select=*`, headers),
+          fetchJson(`${config.restBaseUrl}/${tasksTable}?select=*,categories(name)`, headers),
+        ]);
+
+        const total = tasks.length;
+        const completed = tasks.filter((task) => Boolean(task.completed)).length;
+        const incomplete = total - completed;
+        const percentage = total === 0 ? 0 : ((completed / total) * 100).toFixed(1);
+
+        elements.total.textContent = String(total);
+        elements.completed.textContent = String(completed);
+        elements.incomplete.textContent = String(incomplete);
+        elements.percentage.textContent = `${percentage}%`;
+
+        const countsByCategoryId = new Map();
+        for (const category of categories) {
+          countsByCategoryId.set(Number(category.id), {
+            name: category.name,
+            count: 0,
+          });
+        }
+
+        let uncategorizedCount = 0;
+        for (const task of tasks) {
+          const catId = task.category_id === null ? null : Number(task.category_id);
+          if (catId !== null && countsByCategoryId.has(catId)) {
+            countsByCategoryId.get(catId).count += 1;
+          } else {
+            uncategorizedCount += 1;
+          }
+        }
+
+        elements.categoryList.innerHTML = "";
+        if (countsByCategoryId.size === 0 && uncategorizedCount === 0) {
+          const empty = document.createElement("li");
+          empty.className = "category-stats-item";
+          empty.textContent = "No categories or tasks found yet. Add categories on the main page.";
+          elements.categoryList.appendChild(empty);
+        } else {
+          for (const entry of countsByCategoryId.values()) {
+            const li = document.createElement("li");
+            li.className = "category-stats-item";
+            const nameSpan = document.createElement("span");
+            nameSpan.textContent = entry.name;
+            const countSpan = document.createElement("strong");
+            countSpan.textContent = `${entry.count} ${entry.count === 1 ? "task" : "tasks"}`;
+            li.append(nameSpan, countSpan);
+            elements.categoryList.appendChild(li);
+          }
+
+          if (uncategorizedCount > 0) {
+            const li = document.createElement("li");
+            li.className = "category-stats-item";
+            const nameSpan = document.createElement("span");
+            nameSpan.textContent = "Uncategorized";
+            const countSpan = document.createElement("strong");
+            countSpan.textContent = `${uncategorizedCount} ${uncategorizedCount === 1 ? "task" : "tasks"}`;
+            li.append(nameSpan, countSpan);
+            elements.categoryList.appendChild(li);
+          }
+        }
+
+        showStatus("Statistics updated.", "success");
+      } catch (error) {
+        elements.categoryList.innerHTML = "";
+        const errItem = document.createElement("li");
+        errItem.className = "category-stats-item";
+        errItem.textContent = `Could not calculate statistics (${error.message}). Check config.json and try Refresh Statistics.`;
+        elements.categoryList.appendChild(errItem);
+        showStatus(error.message, "error");
+      } finally {
+        elements.refreshButton.disabled = false;
+      }
+    }
+
+    elements.refreshButton.addEventListener("click", loadStatistics);
+    document.addEventListener("DOMContentLoaded", loadStatistics);
+  </script>
+</body>
+</html>
