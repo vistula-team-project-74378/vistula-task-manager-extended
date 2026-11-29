@@ -1,0 +1,6 @@
+{
+  "supabaseUrl": "https://uwkefvcpcywvrvntodsk.supabase.co",
+  "supabasePublishableKey": "sb_publishable_hgCir775rCrPz1DLrL-r8w_yEigJJ-W",
+  "tableName": "tasks",
+  "categoriesTableName": "categories"
+}
